@@ -138,8 +138,10 @@ O enum de classes segue a ordem do `CHARACTER_CLASS_COMBINATION` do motor: PLAYE
 SECURITY, FACEHUGGER, INNOCENT, ANDROID_HEAVY, MELEE_HUMAN.
 
 > [!TIP]
-> No VozAlien isso é a `scan_characters()`, que roda quatro vezes por segundo. Ela também guarda um **rastro** curto
-> das posições recentes do jogador, usado depois para a imprecisão da posição.
+> No VozAlien isso é a `scan_characters()`, que roda quatro vezes por segundo. Ela só percorre a lista inteira quando
+> uma das listas muda (e a cada 2 s, por garantia); nos outros tiques relê apenas o jogador e os Aliens que já achou.
+> Os ponteiros são conferidos com `VirtualQuery`, sem ler o endereço, então uma entrada velha não gera exceção. Ela
+> também guarda um **rastro** curto das posições recentes do jogador, usado depois para a imprecisão da posição.
 
 ## 5. O sistema de estímulos
 

@@ -137,8 +137,10 @@ The class enum follows the engine's `CHARACTER_CLASS_COMBINATION` order: PLAYER,
 FACEHUGGER, INNOCENT, ANDROID_HEAVY, MELEE_HUMAN.
 
 > [!TIP]
-> In VozAlien this is `scan_characters()`, run four times per second. It also records a short **trail** of the
-> player's recent positions, used later for positional uncertainty.
+> In VozAlien this is `scan_characters()`, run four times per second. It walks the whole list only when one of the
+> lists changes (and every 2 s as a safety net); in between it re-reads just the player and the Aliens it already
+> found. Pointers are checked with `VirtualQuery`, never by reading them, so a stale entry costs no exception. It
+> also records a short **trail** of the player's recent positions, used later for positional uncertainty.
 
 ## 5. The stimulus system
 

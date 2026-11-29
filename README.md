@@ -169,7 +169,7 @@ apps access your microphone*.
 - Check `VozAlien.log` next to `AI.exe`. A healthy start looks like:
 
   ```
-  VozAlien 0.2.2 loaded
+  VozAlien 0.2.3 loaded
   Hook on StimulusManager::Tick installed (base 7A040000). Mode: natural
   MIC open; calibrating for 3000 ms (stay quiet)
   MIC calibrated: room noise -64.1 dBFS (median -62.2)

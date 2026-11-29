@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3 (2026-11-29)
+
+Lighter on the game thread. Nothing changes in how the Alien hears you.
+
+- **Log written in the background.** `LOG()` only formats the line into a small in-memory queue; a separate thread
+  writes `VozAlien.log` every 100 ms. In 0.2.2 every line was written and flushed on the caller's thread, which is
+  the game thread inside `StimulusManager::Tick`, so a slow disk could hold a frame. If the queue ever fills up,
+  lines are dropped and the log says how many, instead of blocking the game.
+- **Character scan without probing.** Pointers are checked with `VirtualQuery` instead of `IsBadReadPtr`: no
+  exception when an entry points to memory the game already freed, and no side effects on guard pages.
+- **Fewer reads per tick.** The character lists (up to 512 entries) are walked only when they change or every
+  2 s; the other ticks re-read just the player and the Aliens already found, after checking they are still in the
+  same slot.
+- The `STATUS` line (every 15 s) now shows how many list walks and memory queries happened since the last one.
+
 ## 0.2.2 (2026-11-18)
 
 First public release.

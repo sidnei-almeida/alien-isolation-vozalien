@@ -30,7 +30,7 @@
 #include <math.h>
 
 #define THISCALL __attribute__((thiscall))
-#define VOZALIEN_VERSION "0.2.2"
+#define VOZALIEN_VERSION "0.2.3"
 
 /* ---------- AI.exe (Steam), RVAs ---------- */
 #define RVA_STIM_CTOR      0x000468B0u /* ExtStimulus::ctor (0x3C bytes) */
@@ -149,22 +149,71 @@ static void load_config(void) {
     C.key_high_db = ini_f("Teste", "KeyHighDb", 32.0f);
 }
 
-/* ---------- log ---------- */
-static FILE *g_log;
+/* ---------- log ----------
+ * Quem chama LOG() nunca toca no disco: a linha é formatada numa fila na memória
+ * e uma thread própria grava o arquivo a cada 100 ms. Na 0.2.2 cada linha era
+ * gravada e descarregada (fflush) na hora, na thread de quem chamou, ou seja,
+ * dentro do StimulusManager::Tick do jogo; com disco lento isso segurava o frame. */
+#define LOGQ 128
+#define LOGLINE 512
+typedef struct { FILETIME t; char s[LOGLINE]; } log_line;
+static log_line g_logq[LOGQ];
+static LONG g_log_head, g_log_tail, g_log_dropped;
 static CRITICAL_SECTION g_log_cs;
+static HANDLE g_log = INVALID_HANDLE_VALUE;
+
 static void logf_(const char *fmt, ...) {
-    if (!g_log) return;
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    EnterCriticalSection(&g_log_cs);
-    fprintf(g_log, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    if (g_log == INVALID_HANDLE_VALUE) return;
+    log_line l;
+    GetSystemTimeAsFileTime(&l.t);
     va_list a;
     va_start(a, fmt);
-    vfprintf(g_log, fmt, a);
+    vsnprintf(l.s, sizeof l.s, fmt, a);
     va_end(a);
-    fputc('\n', g_log);
-    fflush(g_log);
+    l.s[LOGLINE - 1] = 0;
+    EnterCriticalSection(&g_log_cs);
+    LONG n = (g_log_head + 1) % LOGQ;
+    if (n != g_log_tail) { g_logq[g_log_head] = l; g_log_head = n; }
+    else g_log_dropped++;
     LeaveCriticalSection(&g_log_cs);
+}
+
+static void log_write(const char *s, int len) {
+    DWORD w;
+    if (len > 0) WriteFile(g_log, s, (DWORD)len, &w, NULL);
+}
+
+static DWORD WINAPI log_thread(LPVOID unused) {
+    (void)unused;
+    char out[LOGLINE + 64];
+    for (;;) {
+        Sleep(100);
+        for (;;) {
+            log_line l;
+            LONG dropped = 0;
+            int have = 0;
+            EnterCriticalSection(&g_log_cs);
+            if (g_log_tail != g_log_head) {
+                l = g_logq[g_log_tail];
+                g_log_tail = (g_log_tail + 1) % LOGQ;
+                have = 1;
+            } else if (g_log_dropped) {
+                dropped = g_log_dropped;
+                g_log_dropped = 0;
+            }
+            LeaveCriticalSection(&g_log_cs);
+            if (dropped) log_write(out, snprintf(out, sizeof out, "(%ld log lines dropped: queue full)\r\n", (long)dropped));
+            if (!have) break;
+            FILETIME lt;
+            SYSTEMTIME t;
+            FileTimeToLocalFileTime(&l.t, &lt);
+            FileTimeToSystemTime(&lt, &t);
+            int len = snprintf(out, sizeof out, "[%02d:%02d:%02d.%03d] %s\r\n", t.wHour, t.wMinute, t.wSecond,
+                               t.wMilliseconds, l.s);
+            log_write(out, len < (int)sizeof out ? len : (int)sizeof out - 1);
+        }
+    }
+    return 0;
 }
 #define LOG(...) logf_(__VA_ARGS__)
 #define DBG(...) do { if (C.log_level >= 2) logf_(__VA_ARGS__); } while (0)
@@ -175,7 +224,42 @@ static float frand(void) {
     g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5;
     return (g_rng >> 8) * (1.0f / 16777216.0f);
 }
-static int readable(const void *p, size_t n) { return p && !IsBadReadPtr(p, n); }
+/* [p, p+n) é memória alocada e legível? Pergunta ao gerenciador de memória
+ * (VirtualQuery) em vez de ler o endereço. Na 0.2.2 era IsBadReadPtr, que lê de
+ * verdade e depende de uma falha de página (exceção, cara no Wine) quando o
+ * ponteiro já foi liberado, e ainda pode estragar páginas de guarda. As regiões já
+ * confirmadas ficam num cache pequeno, que é limpo a cada varredura. */
+#define RCACHE 8
+static struct { uintptr_t lo, hi; } g_rc[RCACHE];
+static int g_rc_n, g_rc_i;
+static unsigned g_vq_calls;
+static void rcache_clear(void) { g_rc_n = g_rc_i = 0; }
+static int readable(const void *ptr, size_t n) {
+    uintptr_t p = (uintptr_t)ptr, end = p + n;
+    if (!p || end < p) return 0;
+    while (p < end) {
+        int hit = 0;
+        for (int i = 0; i < g_rc_n; i++)
+            if (p >= g_rc[i].lo && p < g_rc[i].hi) { p = g_rc[i].hi; hit = 1; break; }
+        if (hit) continue;
+        MEMORY_BASIC_INFORMATION m;
+        g_vq_calls++;
+        if (!VirtualQuery((const void *)p, &m, sizeof m)) return 0;
+        if (m.State != MEM_COMMIT || (m.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+            !(m.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                           PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            return 0;
+        uintptr_t lo = (uintptr_t)m.BaseAddress, hi = lo + m.RegionSize;
+        if (hi <= lo) hi = UINTPTR_MAX; /* região no topo do espaço de endereços */
+        g_rc[g_rc_i].lo = lo;
+        g_rc[g_rc_i].hi = hi;
+        g_rc_i = (g_rc_i + 1) % RCACHE;
+        if (g_rc_n < RCACHE) g_rc_n++;
+        if (hi == UINTPTR_MAX) return 1;
+        p = hi;
+    }
+    return 1;
+}
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 typedef struct { float x, y, z; } vec3;
 static float dist3(vec3 a, vec3 b) {
@@ -362,10 +446,11 @@ static enqueue_t g_enqueue;
 static double *g_gametime;
 static float g_scalar;
 
-typedef struct { uint8_t *actor; vec3 pos; int backstage; } alien_t;
+typedef struct { uint8_t *actor; vec3 pos; int backstage; int list, slot; } alien_t;
 #define MAX_ALIENS 4
 static uint8_t *g_player;
 static vec3 g_player_pos;
+static int g_player_list, g_player_slot;
 static alien_t g_aliens[MAX_ALIENS];
 static int g_naliens;
 
@@ -382,35 +467,92 @@ static int read_actor(uint8_t *a, int *cls, vec3 *pos) {
     return 1;
 }
 
-static void scan_characters(void) {
+/* As duas listas de personagens do jogo. A lista inteira (até 512 entradas) só é
+ * percorrida quando uma delas muda (área carregada, alguém nasceu ou sumiu) e, por
+ * garantia, a cada 2 s. Nos outros tiques só o jogador e os Aliens já achados são
+ * relidos, depois de conferir que continuam na mesma posição da lista. */
+typedef struct { uint8_t **arr; uint32_t n; } char_list;
+static char_list g_lists[2];
+static ULONGLONG g_last_walk;
+static unsigned g_walks;
+#define FULL_WALK_MS 2000
+
+static int get_lists(char_list out[2]) {
+    memset(out, 0, 2 * sizeof *out);
+    if (!readable(g_root_pp, 4)) return 0;
+    uint8_t *root = (uint8_t *)*g_root_pp;
+    if (!readable(root, 12)) return 0;
+    uint8_t *mgr = *(uint8_t **)(root + 8);
+    if (!readable(mgr, 0xD8)) return 0;
+    out[0].arr = *(uint8_t ***)(mgr + 0x80);
+    out[0].n = *(uint32_t *)(mgr + 0x84);
+    out[1].arr = *(uint8_t ***)(mgr + 0xD0);
+    out[1].n = *(uint32_t *)(mgr + 0xD4);
+    for (int l = 0; l < 2; l++)
+        if (out[l].n == 0 || out[l].n > 256 || !readable(out[l].arr, out[l].n * 4)) out[l].arr = NULL, out[l].n = 0;
+    return 1;
+}
+
+static void walk_lists(void) {
     g_player = NULL;
     g_naliens = 0;
-    if (!readable(g_root_pp, 4)) return;
-    uint8_t *root = (uint8_t *)*g_root_pp;
-    if (!readable(root, 12)) return;
-    uint8_t *mgr = *(uint8_t **)(root + 8);
-    if (!readable(mgr, 0xD8)) return;
-    struct { uint8_t **arr; uint32_t n; } lists[2] = {
-        {*(uint8_t ***)(mgr + 0x80), *(uint32_t *)(mgr + 0x84)},
-        {*(uint8_t ***)(mgr + 0xD0), *(uint32_t *)(mgr + 0xD4)}};
+    g_walks++;
     for (int l = 0; l < 2; l++) {
-        if (lists[l].n == 0 || lists[l].n > 256 || !readable(lists[l].arr, lists[l].n * 4)) continue;
-        for (uint32_t i = 0; i < lists[l].n; i++) {
-            uint8_t *a = lists[l].arr[i];
+        for (uint32_t i = 0; i < g_lists[l].n; i++) {
+            uint8_t *a = g_lists[l].arr[i];
             int cls;
             vec3 p;
             if (!read_actor(a, &cls, &p) || !pos_ok(p)) continue;
             if (cls == CLASS_PLAYER && !g_player) {
                 g_player = a;
                 g_player_pos = p;
+                g_player_list = l;
+                g_player_slot = (int)i;
             } else if (cls == CLASS_ALIEN && g_naliens < MAX_ALIENS) {
-                g_aliens[g_naliens].actor = a;
-                g_aliens[g_naliens].pos = p;
-                g_aliens[g_naliens].backstage = a[OFF_BACKSTAGE] || a[OFF_BACKSTAGE + 1];
-                g_naliens++;
+                alien_t *al = &g_aliens[g_naliens++];
+                al->actor = a;
+                al->pos = p;
+                al->backstage = a[OFF_BACKSTAGE] || a[OFF_BACKSTAGE + 1];
+                al->list = l;
+                al->slot = (int)i;
             }
         }
     }
+}
+
+/* Relê um personagem conhecido; 0 se ele saiu do lugar na lista ou mudou. */
+static int reread(uint8_t *a, int l, int slot, int want_cls, vec3 *pos) {
+    if (slot < 0 || (uint32_t)slot >= g_lists[l].n || g_lists[l].arr[slot] != a) return 0;
+    int cls;
+    vec3 p;
+    if (!read_actor(a, &cls, &p) || cls != want_cls || !pos_ok(p)) return 0;
+    *pos = p;
+    return 1;
+}
+
+static int reread_known(void) {
+    if (!g_player) return 0; /* ninguém conhecido ainda: percorre a lista */
+    if (!reread(g_player, g_player_list, g_player_slot, CLASS_PLAYER, &g_player_pos)) return 0;
+    for (int k = 0; k < g_naliens; k++) {
+        alien_t *al = &g_aliens[k];
+        if (!reread(al->actor, al->list, al->slot, CLASS_ALIEN, &al->pos)) return 0;
+        al->backstage = al->actor[OFF_BACKSTAGE] || al->actor[OFF_BACKSTAGE + 1];
+    }
+    return 1;
+}
+
+static void scan_characters(ULONGLONG now) {
+    char_list cur[2];
+    rcache_clear();
+    int ok = get_lists(cur);
+    int same = cur[0].arr == g_lists[0].arr && cur[0].n == g_lists[0].n && cur[1].arr == g_lists[1].arr &&
+               cur[1].n == g_lists[1].n;
+    g_lists[0] = cur[0];
+    g_lists[1] = cur[1];
+    if (!ok) { g_player = NULL; g_naliens = 0; return; }
+    if (same && now - g_last_walk < FULL_WALK_MS && reread_known()) return;
+    g_last_walk = now;
+    walk_lists();
 }
 
 static void trail_update(void) {
@@ -568,7 +710,7 @@ static void game_tick(void *mgr) {
     ULONGLONG now = GetTickCount64();
     if (now - g_last_scan >= 250) {
         g_last_scan = now;
-        scan_characters();
+        scan_characters(now);
         trail_update();
         if (g_player && !g_logged_player) {
             uint32_t *h = (uint32_t *)(g_player + OFF_HANDLE);
@@ -585,8 +727,10 @@ static void game_tick(void *mgr) {
                 snprintf(b + strlen(b), sizeof b - strlen(b), " | alien%d (%.1f,%.1f,%.1f) at %.1f m%s", i, a.x,
                          a.y, a.z, dist3(a, g_player_pos), g_aliens[i].backstage ? " IN VENT" : "");
             }
-            LOG("STATUS me=(%.1f,%.1f,%.1f)%s trail=%d room_noise=%.1f dBFS", g_player_pos.x, g_player_pos.y,
-                g_player_pos.z, b[0] ? b : " | no Alien", g_trail_n, g_floor_db);
+            LOG("STATUS me=(%.1f,%.1f,%.1f)%s trail=%d room_noise=%.1f dBFS | last 15 s: %u list walks, %u memory queries",
+                g_player_pos.x, g_player_pos.y, g_player_pos.z, b[0] ? b : " | no Alien", g_trail_n, g_floor_db,
+                g_walks, g_vq_calls);
+            g_walks = g_vq_calls = 0;
         }
     }
 
@@ -697,7 +841,9 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     snprintf(logp, sizeof logp, "%sVozAlien.log", g_dir);
     snprintf(prev, sizeof prev, "%sVozAlien.previous.log", g_dir);
     MoveFileExA(logp, prev, MOVEFILE_REPLACE_EXISTING);
-    g_log = fopen(logp, "w");
+    g_log = CreateFileA(logp, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_log != INVALID_HANDLE_VALUE) CloseHandle(CreateThread(NULL, 0, log_thread, NULL, 0, NULL));
     g_rng ^= GetTickCount();
     LOG("VozAlien " VOZALIEN_VERSION " loaded");
     if (!C.enabled) { LOG("Enabled=0 in VozAlien.ini; nothing to do"); return TRUE; }
