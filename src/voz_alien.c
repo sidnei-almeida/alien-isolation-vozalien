@@ -20,6 +20,7 @@
  * Comments below are in Portuguese (the author's language); docs are in English.
  */
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <mmsystem.h>
 #include <stdint.h>
@@ -30,7 +31,7 @@
 #include <math.h>
 
 #define THISCALL __attribute__((thiscall))
-#define VOZALIEN_VERSION "0.2.3"
+#define VOZALIEN_VERSION "0.3.0"
 
 /* ---------- AI.exe (Steam), RVAs ---------- */
 #define RVA_STIM_CTOR      0x000468B0u /* ExtStimulus::ctor (0x3C bytes) */
@@ -82,6 +83,8 @@ static struct {
     /* teste */
     int hotkeys, key_low, key_high;
     float key_low_db, key_high_db;
+    /* stream */
+    int stream_port, stream_stale_ms;
 } C;
 
 static char g_dir[MAX_PATH], g_ini[MAX_PATH + 32];
@@ -147,6 +150,9 @@ static void load_config(void) {
     C.key_high = ini_i("Teste", "KeyHigh", VK_F8);
     C.key_low_db = ini_f("Teste", "KeyLowDb", 18.0f);
     C.key_high_db = ini_f("Teste", "KeyHighDb", 32.0f);
+
+    C.stream_port = ini_i("Stream", "Port", 0);
+    C.stream_stale_ms = ini_i("Stream", "StaleMs", 60000);
 }
 
 /* ---------- log ----------
@@ -694,12 +700,86 @@ static void forced_eval(float A, uint32_t utt, const char *src) {
 }
 
 /* ---------- tique (thread do jogo, dentro do StimulusManager::Tick) ---------- */
+/* ---------- stream events ----------
+ * Another program on this PC (e.g. a stream bot reacting to a follow) sends a UDP
+ * datagram to 127.0.0.1:Port:  "NOISE <dB above room noise> <ms> <label>".
+ * It becomes a synthetic utterance, posted exactly like your voice (same loudness
+ * scale, same imprecision), so the game decides if the Alien heard it. The socket
+ * lives in its own thread; the game thread only pops a small queue. */
+typedef struct { float db; int ms; char label[48]; ULONGLONG t; } ext_pkt;
+#define EXTQ 8
+static ext_pkt g_ext_q[EXTQ];
+static LONG g_ext_head, g_ext_tail;
+static CRITICAL_SECTION g_ext_cs;
+
+static void ext_push(const ext_pkt *p) {
+    EnterCriticalSection(&g_ext_cs);
+    LONG n = (g_ext_head + 1) % EXTQ;
+    if (n != g_ext_tail) { g_ext_q[g_ext_head] = *p; g_ext_head = n; }
+    else LOG("STREAM %s: queue full, dropped", p->label);
+    LeaveCriticalSection(&g_ext_cs);
+}
+static int ext_pop(ext_pkt *p) {
+    int ok = 0;
+    EnterCriticalSection(&g_ext_cs);
+    if (g_ext_tail != g_ext_head) { *p = g_ext_q[g_ext_tail]; g_ext_tail = (g_ext_tail + 1) % EXTQ; ok = 1; }
+    LeaveCriticalSection(&g_ext_cs);
+    return ok;
+}
+
+static DWORD WINAPI stream_thread(LPVOID unused) {
+    (void)unused;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { LOG("STREAM: WSAStartup failed; stream events off"); return 0; }
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((u_short)C.stream_port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* never reachable from the network */
+    if (s == INVALID_SOCKET || bind(s, (struct sockaddr *)&a, sizeof a) == SOCKET_ERROR) {
+        LOG("STREAM: cannot listen on 127.0.0.1:%d (error %d); stream events off", C.stream_port, WSAGetLastError());
+        if (s != INVALID_SOCKET) closesocket(s);
+        WSACleanup();
+        return 0;
+    }
+    LOG("STREAM: listening on 127.0.0.1:%d (UDP)", C.stream_port);
+    char buf[128];
+    for (;;) {
+        int n = recvfrom(s, buf, sizeof buf - 1, 0, NULL, NULL);
+        if (n == SOCKET_ERROR) {
+            if (WSAGetLastError() != WSAEMSGSIZE) Sleep(100);
+            continue;
+        }
+        buf[n] = 0;
+        ext_pkt p;
+        memset(&p, 0, sizeof p);
+        if (sscanf(buf, "NOISE %f %d %47s", &p.db, &p.ms, p.label) < 2 || !isfinite(p.db)) {
+            LOG("STREAM: ignored a message that is not \"NOISE <dB> <ms> <label>\"");
+            continue;
+        }
+        if (!p.label[0]) strcpy(p.label, "stream");
+        for (char *c = p.label; *c; c++)
+            if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == ':' || *c == '-')) *c = '_';
+        p.db = clampf(p.db, 0.0f, 40.0f);
+        p.ms = p.ms < 100 ? 100 : p.ms > 5000 ? 5000 : p.ms;
+        p.t = GetTickCount64();
+        LOG("STREAM %s: %.0f dB for %d ms received", p.label, p.db, p.ms);
+        ext_push(&p);
+    }
+}
+
 static ULONGLONG g_last_scan, g_last_status;
 static int g_logged_player;
 static int g_key_prev[2], g_synth_left;
 static float g_synth_db;
 static ULONGLONG g_synth_next;
 static uint32_t g_synth_utt = 0x80000000u;
+static int g_ext_left;
+static float g_ext_db;
+static ULONGLONG g_ext_next;
+static uint32_t g_ext_utt = 0xC0000000u;
+static char g_ext_src[56];
 
 static void handle_voice(void *mgr, float A, uint32_t utt, const char *src) {
     if (C.forced) forced_eval(A, utt, src);
@@ -757,6 +837,25 @@ static void game_tick(void *mgr) {
             g_synth_left--;
             g_synth_next = now + C.eval_ms;
             handle_voice(mgr, g_synth_db, g_synth_utt, "key");
+        }
+    }
+
+    if (C.stream_port) {
+        ext_pkt e;
+        while (g_ext_left == 0 && ext_pop(&e)) {
+            /* the AI only ticks in game: a packet that waited through a long menu or loading is dropped */
+            if (now - e.t > (ULONGLONG)C.stream_stale_ms) { LOG("STREAM %s: arrived %u s ago, dropped", e.label, (unsigned)((now - e.t) / 1000)); continue; }
+            int step = C.eval_ms > 0 ? C.eval_ms : 250;
+            g_ext_db = e.db;
+            g_ext_left = C.forced ? 1 : (e.ms + step - 1) / step;
+            g_ext_next = now;
+            g_ext_utt++;
+            snprintf(g_ext_src, sizeof g_ext_src, "stream:%s", e.label);
+        }
+        if (g_ext_left > 0 && now >= g_ext_next) {
+            g_ext_left--;
+            g_ext_next = now + (C.eval_ms > 0 ? C.eval_ms : 250);
+            handle_voice(mgr, g_ext_db, g_ext_utt, g_ext_src);
         }
     }
 }
@@ -837,6 +936,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     load_config();
     InitializeCriticalSection(&g_log_cs);
     InitializeCriticalSection(&g_q_cs);
+    InitializeCriticalSection(&g_ext_cs);
     char logp[MAX_PATH + 32], prev[MAX_PATH + 32];
     snprintf(logp, sizeof logp, "%sVozAlien.log", g_dir);
     snprintf(prev, sizeof prev, "%sVozAlien.previous.log", g_dir);
@@ -849,5 +949,6 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     if (!C.enabled) { LOG("Enabled=0 in VozAlien.ini; nothing to do"); return TRUE; }
     if (!install()) return TRUE;
     CloseHandle(CreateThread(NULL, 0, mic_thread, NULL, 0, NULL));
+    if (C.stream_port > 0 && C.stream_port < 65536) CloseHandle(CreateThread(NULL, 0, stream_thread, NULL, 0, NULL));
     return TRUE;
 }

@@ -8,6 +8,6 @@ cd "$(dirname "$0")"
 CC="${CC:-i686-w64-mingw32-gcc}"
 mkdir -p dist
 "$CC" -O2 -Wall -Wextra -Wno-format-truncation -shared -static-libgcc -s \
-  -o dist/VozAlien.asi src/voz_alien.c -lwinmm -lm
+  -o dist/VozAlien.asi src/voz_alien.c -lwinmm -lws2_32 -lm
 cp VozAlien.ini dist/VozAlien.ini
 echo "ok: dist/VozAlien.asi"
