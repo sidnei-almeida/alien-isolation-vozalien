@@ -186,6 +186,7 @@ Edite o `VozAlien.ini` ao lado do `AI.exe` (vale a partir da próxima abertura).
 |---|---|---|
 | `[Voz] Loudness20dB` | `0.30` | Volume com 20 dB acima do ruído do quarto. **Baixe se o Alien te ouvir fácil demais**, suba se nunca ouvir. |
 | `[Voz] LoudnessMax` | `1.0` | Teto do grito. `0.7` faz um grito valer como correr em vez do rastreador. |
+| `[Humanos] RangeFraction` | `0.20` | Pessoas e androides ouvem sua voz até essa fração do alcance do Alien (fala: 10 m em vez de 50 m). De perto nada muda. `1` = desliga. |
 | `[Imprecisao] Enabled` | `1` | Imprecisão da posição de longe. `0` = sempre a sua posição exata. |
 | `[Imprecisao] StartDistance` / `Fraction` / `Max` | `8` / `0.30` / `15` | Exato até 8 m; depois o erro é 30 % da distância, no máximo 15 m. |
 | `[Microfone] Device` | *(vazio)* | Parte do nome do microfone, se não for a entrada padrão. |

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (0.3.0)
+
+- **People hear you at a human range.** The game's humans fill their hearing meter faster than the Alien (an alert
+  one up to four times faster), so at the Alien's 50 m a whisper brought every guard over. Now anyone but the Alien
+  hears your voice up to `[Humanos] RangeFraction` of the Alien's distance (0.20: normal speech reaches 10 m, a
+  whisper 1 to 2 m). Whoever is right next to you hears you as before; the Alien is unchanged. The `VOICE` log line
+  shows both ranges and how many people heard the previous noise. If the hearing function is not recognised the
+  mod logs a warning and keeps working as before.
+- **Stream events.** A local UDP `NOISE <dB> <ms> <label>` message (`[Stream] Port`, `StaleMs`) becomes a noise
+  the Alien hears like your voice.
+
 ## 0.2.3 (2026-11-29)
 
 Lighter on the game thread. Nothing changes in how the Alien hears you.

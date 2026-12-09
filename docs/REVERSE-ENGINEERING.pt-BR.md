@@ -274,6 +274,36 @@ barulho, que foi exatamente o que vimos em jogo.
 > Ainda não foi achado onde `decay_per_second` e `positional_accuracy_scalar` são aplicados (§12). A posição
 > guardada é exata, então a imprecisão provavelmente entra depois, quando o Alien escolhe um ponto para procurar.
 
+### 6.5 Quem ouve mais: pessoas contra o Alien
+
+Cada tipo de personagem lê o próprio arquivo de atributos, e todos ouvem até 50 m. O que muda é a velocidade com que
+o medidor enche (`movement_sound_activation_scalar`, por conjunto de sentidos):
+
+| Personagem | Normal | Aguçado (alerta) | Conjuntos 2 e 3 |
+|---|---|---|---|
+| Alien | 0,7 | 1,25 | 0,3 / 2,5 |
+| `CIVILIAN`, `SECURITY_GUARD`, `RIOT_GUARD`, `SPACESUIT_NPC` | 0,55 | 1,0 | 3,0 |
+| `INNOCENT`, `MELEE_HUMAN` | **1,5** | **3,0** | 3,0 |
+| `ANDROID`, `ANDROID_HEAVY` | 0,45 | 0,8 | 1,7 |
+
+Ou seja, um humano alerta enche o medidor até quatro vezes mais rápido que um Alien calmo. Com passos (0,2 a 0,6)
+isso funciona; com uma voz de volume 1,0, todo humano a até 50 m de caminho chega ao ACTIVATED em um ou dois
+estímulos. Eles também esquecem mais rápido (decaimento de 0,1 a 0,3 por segundo, o Alien 0,05).
+
+**O que o VozAlien faz.** O `Hearing::Activation` tem uma única chamada, num thunk pequeno em `0x6E9F10` que
+reordena os argumentos. A chamada dele em `0x6E9F37` é desviada para o `hear_hook()`:
+
+```c
+float THISCALL Activation(Hearing *self, const vec3 *pos, float volume, uint32_t linhaReta,
+                          Character *origem, float multiplicadorLinhaReta);   // ret 0x14, resultado em st(0)
+// ouvinte = *(Character **)(self + 0x128)
+```
+
+Para um estímulo do próprio mod (reconhecido pela posição e por uma marca nos bits mais baixos do volume) e um
+ouvinte que não é o Alien, o gancho chama o original com `volume × k` e divide o resultado por `k`. Como
+`max(0, kL − d/maxD) / k = max(0, L − d/(k·maxD))`, o alcance encolhe para `k` do alcance do Alien, e a ativação bem
+do seu lado continua a mesma. `k` é o `[Humanos] RangeFraction` (0,20 por padrão). ✅
+
 ## 7. Dutos (backstage)
 
 O jogo chama a rede de dutos de **backstage**. O estado de um personagem são dois bytes: `0x2DA` (dentro) e `0x2DB`
@@ -346,6 +376,7 @@ isso.
 | Estado do mundo | `scan_characters()`, `trail_update()` | Jogador, Aliens, flags de duto, rastro recente |
 | Som | `post_voice()` | `volume = 0,30 × 2^((dB − 20) / 6)`, limitado a 1,0; escolhe a posição; publica um estímulo estendido do tipo 0 |
 | Imprecisão | `fuzz_point()` | Alien a mais de 8 m (× 2 no duto): um ponto do rastro a 30 % da distância (no máximo 15 m), nunca mais perto do Alien do que você |
+| Pessoas | `hear_hook()` | Quem não é o Alien ouve sua voz até `RangeFraction` da distância do Alien (§6.5) |
 | Reserva | `forced_eval()` | Eventos NPC_FakeSense graduados (`Modo=forcado`) |
 
 Por que dobrar o volume a cada 6 dB? A pressão sonora cai uns 6 dB cada vez que a distância dobra, e a audibilidade
@@ -365,6 +396,8 @@ O `install()` se recusa a alterar qualquer coisa se algum destes não bater (`??
 | Construtor FakeSense | `0x0AB520` | `8B 54 24 04 8B C1 F3 0F 10 44 24 14 33 C9 89 48 04` |
 | EnqueueSenseEvent | `0x0E1C20` | `6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 83 EC 3C` |
 | Leitura de personagens | `0x38A770` | `A1 ?? ?? ?? ?? 8B 48 08 8B 91 84 00 00 00 8B 44 24 04 3B C2` |
+| Thunk da audição (opcional) | `0x2E9F10` | `F3 0F 10 44 24 14 8B 44 24 04 8B 54 24 10 51 F3 0F 11 04 24 ... 50 E8` (e a chamada em `0x2E9F37` precisa apontar para o `Hearing::Activation`) |
+| Hearing::Activation (opcional) | `0x2D7CD0` | `55 8B EC 83 E4 F0 81 EC 84 00 00 00 53 56 8B F1 8B 8E 28 01 00 00 57 E8` |
 
 **Portar para Epic ou GOG** é achar as mesmas funções naquele executável. Procure esses padrões de bytes (eles não
 têm endereço absoluto fora das partes `??`), confirme cada achado pelos lugares que o chamam e troque as RVAs. As
@@ -409,6 +442,7 @@ Todos os valores são VAs (subtraia `0x400000` para ter as RVAs).
 | `0x730C30` | `SenseProcessor::OnStimulus` | filtros e modo de distância | ✅ |
 | `0x6D7CD0` | `Hearing::Activation` | `max(0, volume − d/maxD)` | ✅ |
 | `0x775F10` | `Character::GetMaxHearingDistance` | por conjunto de sentidos, mínimo 5 m | ✅ |
+| `0x6E9F10` | Thunk da audição | a única chamada ao `Hearing::Activation`; o VozAlien desvia a chamada em `0x6E9F37` | ✅ |
 | `0x6FB2E0` | `SenseSlot::Scale` | min/max raw, activation scalar | ✅ |
 | `0x729120` | `SenseSlot::Add` | medidor, limiares, posição guardada | ✅ |
 | `0x7C71B0` | Passos | gera tipo 0 | ✅ |

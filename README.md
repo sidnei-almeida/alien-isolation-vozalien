@@ -185,6 +185,7 @@ Edit `VozAlien.ini` next to `AI.exe` (changes apply on the next launch). The mos
 |---|---|---|
 | `[Voz] Loudness20dB` | `0.30` | Loudness at 20 dB above room noise. **Lower it if the Alien hears you too easily**, raise it if never. |
 | `[Voz] LoudnessMax` | `1.0` | Cap for shouting. `0.7` makes a scream count like running instead of the motion tracker. |
+| `[Humanos] RangeFraction` | `0.20` | People and androids hear your voice up to this fraction of the Alien's range (speech: 10 m instead of 50 m). Up close nothing changes. `1` = off. |
 | `[Imprecisao] Enabled` | `1` | Positional uncertainty at a distance. `0` = always your exact position. |
 | `[Imprecisao] StartDistance` / `Fraction` / `Max` | `8` / `0.30` / `15` | Exact within 8 m; beyond that the offset is 30 % of the distance, at most 15 m. |
 | `[Microfone] Device` | *(empty)* | Part of the microphone name to use instead of the default input. |

@@ -273,6 +273,36 @@ which is what we observed in game.
 > Where `decay_per_second` and `positional_accuracy_scalar` are applied was not located yet (§12). The stored
 > position is exact, so accuracy is probably applied later, when the Alien picks a search point.
 
+### 6.5 Who hears more: people versus the Alien
+
+Every character type reads its own attribute file, and every one of them hears up to 50 m. What differs is how
+fast the meter fills (`movement_sound_activation_scalar`, by sense set):
+
+| Character | Normal | Heightened (alert) | Sets 2 and 3 |
+|---|---|---|---|
+| Alien | 0.7 | 1.25 | 0.3 / 2.5 |
+| `CIVILIAN`, `SECURITY_GUARD`, `RIOT_GUARD`, `SPACESUIT_NPC` | 0.55 | 1.0 | 3.0 |
+| `INNOCENT`, `MELEE_HUMAN` | **1.5** | **3.0** | 3.0 |
+| `ANDROID`, `ANDROID_HEAVY` | 0.45 | 0.8 | 1.7 |
+
+So an alert human fills its meter up to four times faster than a calm Alien. With footsteps (0.2 to 0.6) that is
+fine; with a voice at loudness 1.0 every human within 50 m of walkable path reaches ACTIVATED in one or two stimuli.
+They also forget faster (decay 0.1 to 0.3 per second, the Alien 0.05).
+
+**What VozAlien does about it.** `Hearing::Activation` has exactly one caller, a small thunk at `0x6E9F10` that
+reorders the arguments. Its call at `0x6E9F37` is redirected to `hear_hook()`:
+
+```c
+float THISCALL Activation(Hearing *self, const vec3 *pos, float loudness, uint32_t straightLine,
+                          Character *source, float straightLineMultiplier);   // ret 0x14, result in st(0)
+// listener = *(Character **)(self + 0x128)
+```
+
+For one of the mod's own stimuli (recognised by position and a marker in the lowest bits of the loudness) and a
+listener that is not the Alien, the hook calls the original with `loudness × k` and divides the result by `k`.
+Since `max(0, kL − d/maxD) / k = max(0, L − d/(k·maxD))`, the range shrinks to `k` of the Alien's while the activation
+right next to you stays the same. `k` is `[Humanos] RangeFraction` (0.20 by default). ✅
+
 ## 7. Vents (backstage)
 
 The game calls the vent network **backstage**. A character's state is two bytes: `0x2DA` (fully in) and `0x2DB`
@@ -343,6 +373,7 @@ every option it had (ambush, killtrap, retreat). VozAlien is built to preserve t
 | World state | `scan_characters()`, `trail_update()` | Player, Aliens, vent flags, recent trail |
 | Sound | `post_voice()` | `loudness = 0.30 × 2^((dB − 20) / 6)`, capped at 1.0; picks the position; posts a type 0 extended stimulus |
 | Uncertainty | `fuzz_point()` | Alien farther than 8 m (× 2 in a vent): a trail point at 30 % of the distance (15 m at most), never closer to the Alien than you |
+| People | `hear_hook()` | Anyone but the Alien hears your voice up to `RangeFraction` of the Alien's distance (§6.5) |
 | Fallback | `forced_eval()` | Graded NPC_FakeSense events (`Modo=forcado`) |
 
 Why double the loudness every 6 dB? Sound pressure drops by about 6 dB each time the distance doubles, and the
@@ -362,6 +393,8 @@ you can be heard" behave like real sound.
 | FakeSense ctor | `0x0AB520` | `8B 54 24 04 8B C1 F3 0F 10 44 24 14 33 C9 89 48 04` |
 | EnqueueSenseEvent | `0x0E1C20` | `6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 83 EC 3C` |
 | Character getter | `0x38A770` | `A1 ?? ?? ?? ?? 8B 48 08 8B 91 84 00 00 00 8B 44 24 04 3B C2` |
+| Hearing thunk (optional) | `0x2E9F10` | `F3 0F 10 44 24 14 8B 44 24 04 8B 54 24 10 51 F3 0F 11 04 24 ... 50 E8` (and the call at `0x2E9F37` must point at `Hearing::Activation`) |
+| Hearing::Activation (optional) | `0x2D7CD0` | `55 8B EC 83 E4 F0 81 EC 84 00 00 00 53 56 8B F1 8B 8E 28 01 00 00 57 E8` |
 
 **Porting to Epic or GOG** means finding the same functions in that executable. Search for these byte patterns
 (they contain no absolute addresses outside the `??` parts), confirm each hit by its callers, and replace the RVAs.
@@ -406,6 +439,7 @@ All values are VAs (subtract `0x400000` for RVAs).
 | `0x730C30` | `SenseProcessor::OnStimulus` | gates and distance mode | ✅ |
 | `0x6D7CD0` | `Hearing::Activation` | `max(0, loudness − d/maxD)` | ✅ |
 | `0x775F10` | `Character::GetMaxHearingDistance` | per sense set, at least 5 m | ✅ |
+| `0x6E9F10` | Hearing thunk | the only caller of `Hearing::Activation`; VozAlien hooks its call at `0x6E9F37` | ✅ |
 | `0x6FB2E0` | `SenseSlot::Scale` | min/max raw, activation scalar | ✅ |
 | `0x729120` | `SenseSlot::Add` | meter, thresholds, stored position | ✅ |
 | `0x7C71B0` | Footsteps | type 0 producer | ✅ |
