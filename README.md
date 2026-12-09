@@ -185,6 +185,7 @@ Edit `VozAlien.ini` next to `AI.exe` (changes apply on the next launch). The mos
 |---|---|---|
 | `[Voz] Loudness20dB` | `0.30` | Loudness at 20 dB above room noise. **Lower it if the Alien hears you too easily**, raise it if never. |
 | `[Voz] LoudnessMax` | `1.0` | Cap for shouting. `0.7` makes a scream count like running instead of the motion tracker. |
+| `[Humanos] RangeFraction` | `0.20` | People and androids hear your voice up to this fraction of the Alien's range (speech: 10 m instead of 50 m). Up close nothing changes. `1` = off. |
 | `[Imprecisao] Enabled` | `1` | Positional uncertainty at a distance. `0` = always your exact position. |
 | `[Imprecisao] StartDistance` / `Fraction` / `Max` | `8` / `0.30` / `15` | Exact within 8 m; beyond that the offset is 30 % of the distance, at most 15 m. |
 | `[Microfone] Device` | *(empty)* | Part of the microphone name to use instead of the default input. |
@@ -193,6 +194,7 @@ Edit `VozAlien.ini` next to `AI.exe` (changes apply on the next launch). The mos
 | `[Teste] Hotkeys` | `0` | `1` = F7/F8 simulate one second of normal/loud speech (testing without a mic). |
 | `[Geral] Modo` | `natural` | `forcado` = fallback that hands graded certainty straight to the Alien. |
 | `[Geral] LogLevel` | `1` | `2` also logs microphone levels and every utterance. |
+| `[Stream] Port` | `0` | Stream events: a program on this PC sends `NOISE <dB> <ms> <label>` over UDP to `127.0.0.1:Port` (a follow, a raid) and the Alien hears it like your voice. `0` = off. |
 
 Section and key names are in Portuguese for historical reasons; every key is commented in English in the ini.
 
@@ -219,6 +221,7 @@ Or simply delete `VozAlien.asi` from the game folder. The ASI loader is left in 
 | No `VozAlien.log` at all | The ASI loader isn't loading. On Proton check the `WINEDLLOVERRIDES` launch option. |
 | `ERROR: AI.exe is not the expected build` | Not the Steam build (or the game was updated). The mod stays off by design. |
 | `ERROR: ... already redirected by another mod` | Another mod hooks the same call. Please open an issue with the mod's name. |
+| People (guards, survivors) come from far away when you speak | Lower `[Humanos] RangeFraction` to `0.15`. It changes nothing for the Alien. |
 | The Alien reacts to everything | Your mic reads hot (close condenser + quiet room). Lower `Loudness20dB` to `0.2` or `0.15`. |
 | The Alien never reacts | Check that `VOICE` lines appear with `alien at …`. Raise `Loudness20dB`, or test with `Hotkeys=1`. |
 | Antivirus flags the `.asi` | ASI mods are unsigned DLLs injected by a loader; build it yourself from source if in doubt. |

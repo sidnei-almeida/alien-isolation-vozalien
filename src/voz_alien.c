@@ -20,6 +20,7 @@
  * Comments below are in Portuguese (the author's language); docs are in English.
  */
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <mmsystem.h>
 #include <stdint.h>
@@ -30,7 +31,7 @@
 #include <math.h>
 
 #define THISCALL __attribute__((thiscall))
-#define VOZALIEN_VERSION "0.2.3"
+#define VOZALIEN_VERSION "0.3.0"
 
 /* ---------- AI.exe (Steam), RVAs ---------- */
 #define RVA_STIM_CTOR      0x000468B0u /* ExtStimulus::ctor (0x3C bytes) */
@@ -42,6 +43,10 @@
 #define RVA_CHAR_GET       0x0038A770u /* tem o endereço da raiz do mundo no 2º byte */
 #define RVA_GAMETIME       0x012410A8u /* double: tempo de jogo */
 #define RVA_SENSE_SCALAR   0x00DF70E4u /* float 0.03125 */
+#define RVA_HEAR_THUNK     0x002E9F10u /* reordena os argumentos e chama Hearing::Activation */
+#define RVA_HEAR_CALLSITE  0x002E9F37u /* a única chamada a Hearing::Activation */
+#define RVA_HEAR_ACT       0x002D7CD0u /* Hearing::Activation: max(0, loudness - d/maxD) */
+#define OFF_HEAR_OWNER     0x128       /* Hearing -> personagem que está ouvindo */
 
 #define OFF_HANDLE     0x54
 #define OFF_CLASSMETA  0x64
@@ -82,6 +87,10 @@ static struct {
     /* teste */
     int hotkeys, key_low, key_high;
     float key_low_db, key_high_db;
+    /* stream */
+    int stream_port, stream_stale_ms;
+    /* humanos */
+    float human_range;
 } C;
 
 static char g_dir[MAX_PATH], g_ini[MAX_PATH + 32];
@@ -147,6 +156,13 @@ static void load_config(void) {
     C.key_high = ini_i("Teste", "KeyHigh", VK_F8);
     C.key_low_db = ini_f("Teste", "KeyLowDb", 18.0f);
     C.key_high_db = ini_f("Teste", "KeyHighDb", 32.0f);
+
+    C.stream_port = ini_i("Stream", "Port", 0);
+    C.stream_stale_ms = ini_i("Stream", "StaleMs", 60000);
+
+    C.human_range = ini_f("Humanos", "RangeFraction", 0.20f);
+    if (!(C.human_range >= 0.01f)) C.human_range = 0.01f;
+    if (C.human_range > 1.0f) C.human_range = 1.0f;
 }
 
 /* ---------- log ----------
@@ -599,6 +615,70 @@ static alien_t *nearest_alien(float *d_eff) {
     return best;
 }
 
+/* ---------- quem não é o Alien ouve menos ----------
+ * Pelos arquivos do jogo (DATA/CHR_INFO/ATTRIBUTES), todo mundo ouve até 50 m, mas o
+ * medidor dos humanos enche mais rápido que o do Alien: guarda 0.55 (Alien 0.7),
+ * INNOCENT e MELEE_HUMAN 1.5, e qualquer humano já alerta 1.0 a 3.0. Pensado para
+ * passos, isso faz a voz soar para eles como um tiro. Para eles a voz alcança
+ * RangeFraction da distância: o jogo calcula max(0, L - d/maxD); chamando com L*k e
+ * dividindo o resultado por k sai max(0, L - d/(k*maxD)). Perto de você nada muda,
+ * só o alcance encolhe. O Alien continua igual. */
+#define MINE_N 8
+static volatile uint32_t g_mine[MINE_N][4]; /* x, y, z, loudness (bits) dos últimos ruídos da voz */
+static volatile LONG g_mine_i;
+static volatile LONG g_hh_seen, g_hh_heard, g_hh_near_dm = 0x7FFFFFFF;
+
+typedef float(THISCALL *hear_fn_t)(void *self, const float *pos, float loud, uint32_t flag, void *src, float mult);
+static hear_fn_t g_hear_orig;
+
+/* Marca o volume da voz nos bits mais baixos: nenhum som do jogo (rastreador, passos)
+ * na mesma posição é confundido com ela. A diferença é de milionésimos. */
+static float mark_loudness(float L) {
+    uint32_t b;
+    memcpy(&b, &L, 4);
+    if (b < 0x100) return L;
+    uint32_t m = (b & ~0x3Fu) | 0x2Bu;
+    if (m > b) m -= 0x40;
+    memcpy(&L, &m, 4);
+    return L;
+}
+
+static void mine_add(const uint8_t *stim) {
+    LONG i = InterlockedIncrement(&g_mine_i) & (MINE_N - 1);
+    memcpy((void *)g_mine[i], stim + 0x18, 12);
+    memcpy((void *)&g_mine[i][3], stim + 0x30, 4);
+    MemoryBarrier();
+}
+
+static int is_mine(const float *pos, float loud) {
+    uint32_t p[3], l;
+    memcpy(p, pos, 12);
+    memcpy(&l, &loud, 4);
+    if ((l & 0x3F) != 0x2B) return 0;
+    for (int i = 0; i < MINE_N; i++)
+        if (g_mine[i][3] == l && g_mine[i][0] == p[0] && g_mine[i][1] == p[1] && g_mine[i][2] == p[2]) return 1;
+    return 0;
+}
+
+/* Roda para cada personagem que avalia cada som (as threads da IA do jogo). */
+static float THISCALL hear_hook(void *self, const float *pos, float loud, uint32_t flag, void *src, float mult) {
+    float k = C.human_range;
+    if (!is_mine(pos, loud)) return g_hear_orig(self, pos, loud, flag, src, mult);
+    uint8_t *who = *(uint8_t **)((uint8_t *)self + OFF_HEAR_OWNER);
+    uint8_t *meta = who ? *(uint8_t **)(who + OFF_CLASSMETA) : NULL;
+    if (!meta || *(int *)(meta + 4) == CLASS_ALIEN || k >= 1.0f) return g_hear_orig(self, pos, loud, flag, src, mult);
+    float r = g_hear_orig(self, pos, loud * k, flag, src, mult) / k;
+    InterlockedIncrement(&g_hh_seen);
+    if (r > 0.0f) {
+        InterlockedIncrement(&g_hh_heard);
+        const float *w = (const float *)(who + OFF_POS);
+        float dx = w[0] - pos[0], dy = w[1] - pos[1], dz = w[2] - pos[2];
+        LONG dm = (LONG)(sqrtf(dx * dx + dy * dy + dz * dz) * 10.0f), cur;
+        while ((cur = g_hh_near_dm) > dm && InterlockedCompareExchange(&g_hh_near_dm, dm, cur) != cur) {}
+    }
+    return r;
+}
+
 /* ---------- modo natural ---------- */
 static uint32_t g_fuzz_utt = 0xFFFFFFFF;
 static vec3 g_fuzz_pos, g_fuzz_base;
@@ -629,13 +709,24 @@ static void post_voice(void *mgr, float A, uint32_t utt, const char *src) {
     static const uint8_t flags[6] = {0, 0, 0, 0, 0, 0};
     memset(stim, 0, sizeof stim);
     float t = (float)*g_gametime;
+    if (g_hear_orig) L = mark_loudness(L);
     g_stim_ctor(stim, 0, &g_fuzz_pos.x, t, g_player + OFF_HANDLE, L, flags, 0);
+    if (g_hear_orig) mine_add(stim);
     g_stim_add(mgr, stim, 0);
 
     char who[96] = "no Alien in this area";
     if (al) snprintf(who, sizeof who, "alien at %.1f m%s", dist3(al->pos, g_player_pos), al->backstage ? " IN VENT" : "");
-    LOG("VOICE %s #%u A=%.1f dB -> loudness %.2f (range ~%.0f m; through vents ~%.0f m) | %s | position %s, offset %.1f m",
-        src, utt, A, L, L * 50.0f, L * 25.0f, who, g_fuzz_how, dist3(g_fuzz_pos, g_player_pos));
+    /* quem não é Alien e avaliou os ruídos anteriores (desde a última linha) */
+    char ppl[96] = "";
+    if (g_hear_orig) {
+        LONG seen = InterlockedExchange(&g_hh_seen, 0), heard = InterlockedExchange(&g_hh_heard, 0);
+        LONG near_dm = InterlockedExchange(&g_hh_near_dm, 0x7FFFFFFF);
+        if (heard) snprintf(ppl, sizeof ppl, " | people: %ld of %ld heard, nearest %.1f m", heard, seen, near_dm / 10.0f);
+        else if (seen) snprintf(ppl, sizeof ppl, " | people: none of %ld heard", seen);
+    }
+    LOG("VOICE %s #%u A=%.1f dB -> loudness %.2f (Alien ~%.0f m, people ~%.0f m; through vents half) | %s%s | position %s, offset %.1f m",
+        src, utt, A, L, L * 50.0f, L * 50.0f * (g_hear_orig ? C.human_range : 1.0f), who, ppl, g_fuzz_how,
+        dist3(g_fuzz_pos, g_player_pos));
 }
 
 /* ---------- modo forçado (reserva) ---------- */
@@ -694,12 +785,86 @@ static void forced_eval(float A, uint32_t utt, const char *src) {
 }
 
 /* ---------- tique (thread do jogo, dentro do StimulusManager::Tick) ---------- */
+/* ---------- stream events ----------
+ * Another program on this PC (e.g. a stream bot reacting to a follow) sends a UDP
+ * datagram to 127.0.0.1:Port:  "NOISE <dB above room noise> <ms> <label>".
+ * It becomes a synthetic utterance, posted exactly like your voice (same loudness
+ * scale, same imprecision), so the game decides if the Alien heard it. The socket
+ * lives in its own thread; the game thread only pops a small queue. */
+typedef struct { float db; int ms; char label[48]; ULONGLONG t; } ext_pkt;
+#define EXTQ 8
+static ext_pkt g_ext_q[EXTQ];
+static LONG g_ext_head, g_ext_tail;
+static CRITICAL_SECTION g_ext_cs;
+
+static void ext_push(const ext_pkt *p) {
+    EnterCriticalSection(&g_ext_cs);
+    LONG n = (g_ext_head + 1) % EXTQ;
+    if (n != g_ext_tail) { g_ext_q[g_ext_head] = *p; g_ext_head = n; }
+    else LOG("STREAM %s: queue full, dropped", p->label);
+    LeaveCriticalSection(&g_ext_cs);
+}
+static int ext_pop(ext_pkt *p) {
+    int ok = 0;
+    EnterCriticalSection(&g_ext_cs);
+    if (g_ext_tail != g_ext_head) { *p = g_ext_q[g_ext_tail]; g_ext_tail = (g_ext_tail + 1) % EXTQ; ok = 1; }
+    LeaveCriticalSection(&g_ext_cs);
+    return ok;
+}
+
+static DWORD WINAPI stream_thread(LPVOID unused) {
+    (void)unused;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { LOG("STREAM: WSAStartup failed; stream events off"); return 0; }
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((u_short)C.stream_port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* never reachable from the network */
+    if (s == INVALID_SOCKET || bind(s, (struct sockaddr *)&a, sizeof a) == SOCKET_ERROR) {
+        LOG("STREAM: cannot listen on 127.0.0.1:%d (error %d); stream events off", C.stream_port, WSAGetLastError());
+        if (s != INVALID_SOCKET) closesocket(s);
+        WSACleanup();
+        return 0;
+    }
+    LOG("STREAM: listening on 127.0.0.1:%d (UDP)", C.stream_port);
+    char buf[128];
+    for (;;) {
+        int n = recvfrom(s, buf, sizeof buf - 1, 0, NULL, NULL);
+        if (n == SOCKET_ERROR) {
+            if (WSAGetLastError() != WSAEMSGSIZE) Sleep(100);
+            continue;
+        }
+        buf[n] = 0;
+        ext_pkt p;
+        memset(&p, 0, sizeof p);
+        if (sscanf(buf, "NOISE %f %d %47s", &p.db, &p.ms, p.label) < 2 || !isfinite(p.db)) {
+            LOG("STREAM: ignored a message that is not \"NOISE <dB> <ms> <label>\"");
+            continue;
+        }
+        if (!p.label[0]) strcpy(p.label, "stream");
+        for (char *c = p.label; *c; c++)
+            if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == ':' || *c == '-')) *c = '_';
+        p.db = clampf(p.db, 0.0f, 40.0f);
+        p.ms = p.ms < 100 ? 100 : p.ms > 5000 ? 5000 : p.ms;
+        p.t = GetTickCount64();
+        LOG("STREAM %s: %.0f dB for %d ms received", p.label, p.db, p.ms);
+        ext_push(&p);
+    }
+}
+
 static ULONGLONG g_last_scan, g_last_status;
 static int g_logged_player;
 static int g_key_prev[2], g_synth_left;
 static float g_synth_db;
 static ULONGLONG g_synth_next;
 static uint32_t g_synth_utt = 0x80000000u;
+static int g_ext_left;
+static float g_ext_db;
+static ULONGLONG g_ext_next;
+static uint32_t g_ext_utt = 0xC0000000u;
+static char g_ext_src[56];
 
 static void handle_voice(void *mgr, float A, uint32_t utt, const char *src) {
     if (C.forced) forced_eval(A, utt, src);
@@ -759,6 +924,25 @@ static void game_tick(void *mgr) {
             handle_voice(mgr, g_synth_db, g_synth_utt, "key");
         }
     }
+
+    if (C.stream_port) {
+        ext_pkt e;
+        while (g_ext_left == 0 && ext_pop(&e)) {
+            /* the AI only ticks in game: a packet that waited through a long menu or loading is dropped */
+            if (now - e.t > (ULONGLONG)C.stream_stale_ms) { LOG("STREAM %s: arrived %u s ago, dropped", e.label, (unsigned)((now - e.t) / 1000)); continue; }
+            int step = C.eval_ms > 0 ? C.eval_ms : 250;
+            g_ext_db = e.db;
+            g_ext_left = C.forced ? 1 : (e.ms + step - 1) / step;
+            g_ext_next = now;
+            g_ext_utt++;
+            snprintf(g_ext_src, sizeof g_ext_src, "stream:%s", e.label);
+        }
+        if (g_ext_left > 0 && now >= g_ext_next) {
+            g_ext_left--;
+            g_ext_next = now + (C.eval_ms > 0 ? C.eval_ms : 250);
+            handle_voice(mgr, g_ext_db, g_ext_utt, g_ext_src);
+        }
+    }
 }
 
 static volatile LONG g_in_tick;
@@ -780,6 +964,32 @@ static int bytes_eq(const uint8_t *p, const char *hex) { /* "8B 54 ?? 04" */
         p++; hex += 2;
     }
     return 1;
+}
+
+/* Opcional: se não bater, a voz funciona como antes (todos ouvem com o alcance do Alien). */
+static void install_hearing(void) {
+    if (C.forced || C.human_range >= 1.0f) { LOG("People hear your voice as far as the Alien does (RangeFraction=1)"); return; }
+    uint8_t *site = g_base + RVA_HEAR_CALLSITE;
+    if (!readable(g_base + RVA_HEAR_THUNK, 0x30) || !readable(g_base + RVA_HEAR_ACT, 0x20) ||
+        !bytes_eq(g_base + RVA_HEAR_THUNK, "F3 0F 10 44 24 14 8B 44 24 04 8B 54 24 10 51 F3 0F 11 04 24 F3 0F 10 44 24 10 50 8B 44 24 10 52 51 F3 0F 11 04 24 50 E8") ||
+        !bytes_eq(g_base + RVA_HEAR_ACT, "55 8B EC 83 E4 F0 81 EC 84 00 00 00 53 56 8B F1 8B 8E 28 01 00 00 57 E8")) {
+        LOG("WARNING: hearing function not recognised; people hear your voice as far as the Alien does");
+        return;
+    }
+    uint8_t *target = site + 5 + *(int32_t *)(site + 1);
+    if (target != g_base + RVA_HEAR_ACT) {
+        LOG("WARNING: the hearing call is already redirected by another mod (RVA %08X); people hear your voice as far as the Alien does",
+            (unsigned)(target - g_base));
+        return;
+    }
+    g_hear_orig = (hear_fn_t)target;
+    DWORD old;
+    if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) { g_hear_orig = NULL; LOG("WARNING: VirtualProtect failed (hearing)"); return; }
+    *(int32_t *)(site + 1) = (int32_t)((uint8_t *)hear_hook - (site + 5));
+    VirtualProtect(site + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    LOG("Hook on hearing installed: people (anyone but the Alien) hear your voice up to %.0f %% of the Alien's range",
+        C.human_range * 100.0f);
 }
 
 static int install(void) {
@@ -823,6 +1033,7 @@ static int install(void) {
     VirtualProtect(site + 1, 4, old, &old);
     FlushInstructionCache(GetCurrentProcess(), site, 5);
     LOG("Hook on StimulusManager::Tick installed (base %p). Mode: %s", g_base, C.forced ? "forced" : "natural");
+    install_hearing();
     return 1;
 }
 
@@ -837,6 +1048,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     load_config();
     InitializeCriticalSection(&g_log_cs);
     InitializeCriticalSection(&g_q_cs);
+    InitializeCriticalSection(&g_ext_cs);
     char logp[MAX_PATH + 32], prev[MAX_PATH + 32];
     snprintf(logp, sizeof logp, "%sVozAlien.log", g_dir);
     snprintf(prev, sizeof prev, "%sVozAlien.previous.log", g_dir);
@@ -849,5 +1061,6 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     if (!C.enabled) { LOG("Enabled=0 in VozAlien.ini; nothing to do"); return TRUE; }
     if (!install()) return TRUE;
     CloseHandle(CreateThread(NULL, 0, mic_thread, NULL, 0, NULL));
+    if (C.stream_port > 0 && C.stream_port < 65536) CloseHandle(CreateThread(NULL, 0, stream_thread, NULL, 0, NULL));
     return TRUE;
 }
