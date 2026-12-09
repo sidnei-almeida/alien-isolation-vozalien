@@ -186,7 +186,7 @@ Edite o `VozAlien.ini` ao lado do `AI.exe` (vale a partir da próxima abertura).
 |---|---|---|
 | `[Voz] Loudness20dB` | `0.30` | Volume com 20 dB acima do ruído do quarto. **Baixe se o Alien te ouvir fácil demais**, suba se nunca ouvir. |
 | `[Voz] LoudnessMax` | `1.0` | Teto do grito. `0.7` faz um grito valer como correr em vez do rastreador. |
-| `[Humanos] RangeFraction` | `0.20` | Pessoas e androides ouvem sua voz até essa fração do alcance do Alien (fala: 10 m em vez de 50 m). De perto nada muda. `1` = desliga. |
+| `[Humanos] RangeFraction` | `0.60` | Pessoas e androides ouvem sua voz até essa fração do alcance do Alien (fala: 30 m em vez de 50 m). De perto nada muda. `1` = desliga. |
 | `[Imprecisao] Enabled` | `1` | Imprecisão da posição de longe. `0` = sempre a sua posição exata. |
 | `[Imprecisao] StartDistance` / `Fraction` / `Max` | `8` / `0.30` / `15` | Exato até 8 m; depois o erro é 30 % da distância, no máximo 15 m. |
 | `[Microfone] Device` | *(vazio)* | Parte do nome do microfone, se não for a entrada padrão. |
@@ -220,7 +220,7 @@ Ou apague o `VozAlien.asi` da pasta do jogo. O ASI loader fica (outros mods pode
 | Não aparece `VozAlien.log` | O ASI loader não está carregando. No Proton, confira o `WINEDLLOVERRIDES` nas opções de inicialização. |
 | `ERROR: AI.exe is not the expected build` | Não é a versão Steam (ou o jogo foi atualizado). O mod fica desligado de propósito. |
 | `ERROR: ... already redirected by another mod` | Outro mod usa o mesmo gancho. Abra uma issue com o nome do mod. |
-| Pessoas (guardas, sobreviventes) vêm de longe quando você fala | Baixe `[Humanos] RangeFraction` para `0.15`. Não muda nada para o Alien. |
+| Pessoas (guardas, sobreviventes) vêm de longe quando você fala | Baixe `[Humanos] RangeFraction` para `0.4` (suba se eles nunca te ouvirem). Não muda nada para o Alien. |
 | O Alien reage a tudo | Seu microfone marca alto (condensador perto + quarto silencioso). Baixe `Loudness20dB` para `0.2` ou `0.15`. |
 | O Alien nunca reage | Veja se aparecem linhas `VOICE` com `alien at …`. Suba `Loudness20dB` ou teste com `Hotkeys=1`. |
 | O antivírus reclama do `.asi` | Mods ASI são DLLs sem assinatura carregadas por um loader; na dúvida, compile você mesmo. |

@@ -302,7 +302,7 @@ float THISCALL Activation(Hearing *self, const vec3 *pos, float volume, uint32_t
 Para um estímulo do próprio mod (reconhecido pela posição e por uma marca nos bits mais baixos do volume) e um
 ouvinte que não é o Alien, o gancho chama o original com `volume × k` e divide o resultado por `k`. Como
 `max(0, kL − d/maxD) / k = max(0, L − d/(k·maxD))`, o alcance encolhe para `k` do alcance do Alien, e a ativação bem
-do seu lado continua a mesma. `k` é o `[Humanos] RangeFraction` (0,20 por padrão). ✅
+do seu lado continua a mesma. `k` é o `[Humanos] RangeFraction` (0,60 por padrão). ✅
 
 ## 7. Dutos (backstage)
 

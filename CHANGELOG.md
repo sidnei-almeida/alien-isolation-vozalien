@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+- **People hear you farther: `[Humanos] RangeFraction` 0.20 -> 0.60.** At 0.20 nobody reacted to normal speech a
+  few metres away. Now speech reaches people up to about 30 m (the Alien 50 m) and a whisper 5 to 15 m. If your
+  `VozAlien.ini` has `RangeFraction=0.20`, change it to `0.60`.
+
 ## 0.3.0 (2026-12-09)
 
 - **People hear you at a human range.** The game's humans fill their hearing meter faster than the Alien (an alert

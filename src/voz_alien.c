@@ -31,7 +31,7 @@
 #include <math.h>
 
 #define THISCALL __attribute__((thiscall))
-#define VOZALIEN_VERSION "0.3.0"
+#define VOZALIEN_VERSION "0.3.1"
 
 /* ---------- AI.exe (Steam), RVAs ---------- */
 #define RVA_STIM_CTOR      0x000468B0u /* ExtStimulus::ctor (0x3C bytes) */
@@ -160,7 +160,7 @@ static void load_config(void) {
     C.stream_port = ini_i("Stream", "Port", 0);
     C.stream_stale_ms = ini_i("Stream", "StaleMs", 60000);
 
-    C.human_range = ini_f("Humanos", "RangeFraction", 0.20f);
+    C.human_range = ini_f("Humanos", "RangeFraction", 0.60f);
     if (!(C.human_range >= 0.01f)) C.human_range = 0.01f;
     if (C.human_range > 1.0f) C.human_range = 1.0f;
 }

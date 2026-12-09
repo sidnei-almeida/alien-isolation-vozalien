@@ -301,7 +301,7 @@ float THISCALL Activation(Hearing *self, const vec3 *pos, float loudness, uint32
 For one of the mod's own stimuli (recognised by position and a marker in the lowest bits of the loudness) and a
 listener that is not the Alien, the hook calls the original with `loudness × k` and divides the result by `k`.
 Since `max(0, kL − d/maxD) / k = max(0, L − d/(k·maxD))`, the range shrinks to `k` of the Alien's while the activation
-right next to you stays the same. `k` is `[Humanos] RangeFraction` (0.20 by default). ✅
+right next to you stays the same. `k` is `[Humanos] RangeFraction` (0.60 by default). ✅
 
 ## 7. Vents (backstage)
 
